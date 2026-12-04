@@ -1,0 +1,6 @@
+{
+  "requestId": "EXP-002",
+  "requester": "bob@example.com",
+  "amount": 2500,
+  "description": "Flights and hotel for a conference"
+}

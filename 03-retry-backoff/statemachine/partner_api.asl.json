@@ -1,0 +1,81 @@
+{
+  "Comment": "Call to an unreliable API: retry, exponential backoff, jitter, timeout, fallback",
+  "QueryLanguage": "JSONata",
+  "StartAt": "CallPartnerApi",
+  "States": {
+    "CallPartnerApi": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Arguments": {
+        "FunctionName": "${FlakyApiFunctionArn}",
+        "Payload": {
+          "attempt": "{% $states.context.State.RetryCount %}",
+          "config": "{% $states.input %}"
+        }
+      },
+      "TimeoutSeconds": 10,
+      "Output": "{% $states.result.Payload %}",
+      "Retry": [
+        {
+          "Comment": "Temporary errors (503, timeout): waits of up to 1, 2, 4, 8, 8 s (8 s cap), random length (jitter)",
+          "ErrorEquals": [
+            "TransientError",
+            "States.Timeout",
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException",
+            "Lambda.TooManyRequestsException"
+          ],
+          "IntervalSeconds": 1,
+          "BackoffRate": 2,
+          "MaxAttempts": 5,
+          "MaxDelaySeconds": 8,
+          "JitterStrategy": "FULL"
+        },
+        {
+          "Comment": "429: wait longer, try fewer times",
+          "ErrorEquals": ["ThrottledError"],
+          "IntervalSeconds": 5,
+          "BackoffRate": 1.5,
+          "MaxAttempts": 3
+        }
+      ],
+      "Catch": [
+        {
+          "Comment": "No retries left for a temporary error: use the cached value",
+          "ErrorEquals": ["TransientError", "ThrottledError", "States.Timeout"],
+          "Assign": { "failure": "{% $states.errorOutput %}" },
+          "Next": "UseCachedValue"
+        },
+        {
+          "Comment": "Permanent error (400...): no retry, fail at once",
+          "ErrorEquals": ["States.ALL"],
+          "Assign": { "failure": "{% $states.errorOutput %}" },
+          "Next": "PermanentFailure"
+        }
+      ],
+      "Next": "Success"
+    },
+
+    "Success": {
+      "Type": "Succeed"
+    },
+
+    "UseCachedValue": {
+      "Type": "Pass",
+      "Output": {
+        "source": "cache",
+        "data": { "rate": 1.08 },
+        "degraded": true,
+        "reason": "{% $failure.Error %}"
+      },
+      "End": true
+    },
+
+    "PermanentFailure": {
+      "Type": "Fail",
+      "Error": "{% $failure.Error %}",
+      "Cause": "{% $failure.Cause %}"
+    }
+  }
+}

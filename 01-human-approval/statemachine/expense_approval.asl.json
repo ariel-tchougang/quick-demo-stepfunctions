@@ -1,0 +1,73 @@
+{
+  "Comment": "Expense request with human approval (.waitForTaskToken callback)",
+  "QueryLanguage": "JSONata",
+  "StartAt": "CheckAmount",
+  "States": {
+    "CheckAmount": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Condition": "{% $states.input.amount <= ${AutoApproveThreshold} %}",
+          "Next": "AutoApproved"
+        }
+      ],
+      "Default": "RequestApproval"
+    },
+    "AutoApproved": {
+      "Type": "Pass",
+      "Output": {
+        "requestId": "{% $states.input.requestId %}",
+        "decision": "AUTO_APPROVED"
+      },
+      "End": true
+    },
+    "RequestApproval": {
+      "Type": "Task",
+      "Comment": "The execution pauses here until SendTaskSuccess, SendTaskFailure or the timeout",
+      "Resource": "arn:aws:states:::lambda:invoke.waitForTaskToken",
+      "Arguments": {
+        "FunctionName": "${RequestApprovalFunctionArn}",
+        "Payload": {
+          "taskToken": "{% $states.context.Task.Token %}",
+          "executionName": "{% $states.context.Execution.Name %}",
+          "request": "{% $states.input %}"
+        }
+      },
+      "TimeoutSeconds": 900,
+      "Output": {
+        "requestId": "{% $states.input.requestId %}",
+        "decision": "APPROVED",
+        "approval": "{% $states.result %}"
+      },
+      "Catch": [
+        {
+          "ErrorEquals": ["RequestRejected"],
+          "Output": {
+            "requestId": "{% $states.input.requestId %}",
+            "decision": "REJECTED",
+            "reason": "{% $states.errorOutput.Cause %}"
+          },
+          "Next": "Rejected"
+        },
+        {
+          "ErrorEquals": ["States.Timeout"],
+          "Next": "ApprovalTimedOut"
+        }
+      ],
+      "Next": "Approved"
+    },
+    "Approved": {
+      "Type": "Succeed"
+    },
+    "Rejected": {
+      "Type": "Pass",
+      "Comment": "A rejection is a business result, not a technical error",
+      "End": true
+    },
+    "ApprovalTimedOut": {
+      "Type": "Fail",
+      "Error": "ApprovalTimedOut",
+      "Cause": "No decision in time (15 minutes)"
+    }
+  }
+}

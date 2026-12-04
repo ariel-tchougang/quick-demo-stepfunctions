@@ -1,0 +1,6 @@
+{
+  "requestId": "EXP-001",
+  "requester": "alice@example.com",
+  "amount": 45,
+  "description": "Technical books"
+}

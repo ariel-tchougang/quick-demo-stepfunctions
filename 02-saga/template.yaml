@@ -1,0 +1,62 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  Step Functions demo 2 - Trip booking saga (flight, hotel, car)
+  with compensation. Flight and hotel: direct DynamoDB integration (no Lambda).
+
+Globals:
+  Function:
+    Runtime: python3.13
+    Architectures: [arm64]
+    Timeout: 10
+    MemorySize: 256
+
+Resources:
+  BookingsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: tripId
+          AttributeType: S
+        - AttributeName: service
+          AttributeType: S
+      KeySchema:
+        - AttributeName: tripId
+          KeyType: HASH
+        - AttributeName: service
+          KeyType: RANGE
+
+  # Pretends to be an outside car rental API (the only step with code)
+  CarRentalFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/car_rental/
+      Handler: app.handler
+      Environment:
+        Variables:
+          TABLE_NAME: !Ref BookingsTable
+      Policies:
+        - DynamoDBWritePolicy:
+            TableName: !Ref BookingsTable
+
+  TripBookingStateMachine:
+    Type: AWS::Serverless::StateMachine
+    Properties:
+      Name: !Sub ${AWS::StackName}-trip-booking
+      Type: STANDARD
+      DefinitionUri: statemachine/trip_booking.asl.json
+      DefinitionSubstitutions:
+        BookingsTable: !Ref BookingsTable
+        CarRentalFunctionArn: !GetAtt CarRentalFunction.Arn
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref BookingsTable
+        - LambdaInvokePolicy:
+            FunctionName: !Ref CarRentalFunction
+
+Outputs:
+  StateMachineArn:
+    Value: !Ref TripBookingStateMachine
+  BookingsTableName:
+    Value: !Ref BookingsTable

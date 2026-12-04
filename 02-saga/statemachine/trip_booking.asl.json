@@ -1,0 +1,179 @@
+{
+  "Comment": "Trip booking saga: on failure, cancel what was booked, in reverse order",
+  "QueryLanguage": "JSONata",
+  "StartAt": "Init",
+  "States": {
+    "Init": {
+      "Type": "Pass",
+      "Comment": "Variables stay available in every later state",
+      "Assign": {
+        "tripId": "{% $states.input.tripId %}",
+        "trip": "{% $states.input %}"
+      },
+      "Next": "ReserveFlight"
+    },
+
+    "ReserveFlight": {
+      "Type": "Task",
+      "Comment": "Direct DynamoDB integration: no Lambda function",
+      "Resource": "arn:aws:states:::dynamodb:putItem",
+      "Arguments": {
+        "TableName": "${BookingsTable}",
+        "Item": {
+          "tripId": { "S": "{% $tripId %}" },
+          "service": { "S": "FLIGHT" },
+          "status": { "S": "BOOKED" },
+          "details": { "S": "{% $string($trip.flight) %}" }
+        }
+      },
+      "Retry": [
+        {
+          "ErrorEquals": ["DynamoDB.ProvisionedThroughputExceededException", "DynamoDB.ThrottlingException"],
+          "IntervalSeconds": 1,
+          "MaxAttempts": 3,
+          "BackoffRate": 2
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "Assign": { "failure": "{% $states.errorOutput %}" },
+          "Next": "BookingFailed"
+        }
+      ],
+      "Next": "ReserveHotel"
+    },
+
+    "ReserveHotel": {
+      "Type": "Task",
+      "Comment": "simulateHotelFailure = true makes the ConditionExpression fail",
+      "Resource": "arn:aws:states:::dynamodb:putItem",
+      "Arguments": {
+        "TableName": "${BookingsTable}",
+        "Item": {
+          "tripId": { "S": "{% $tripId %}" },
+          "service": { "S": "HOTEL" },
+          "status": { "S": "BOOKED" },
+          "details": { "S": "{% $string($trip.hotel) %}" }
+        },
+        "ConditionExpression": ":simulateFailure = :false",
+        "ExpressionAttributeValues": {
+          ":simulateFailure": { "BOOL": "{% $trip.simulateHotelFailure = true %}" },
+          ":false": { "BOOL": false }
+        }
+      },
+      "Retry": [
+        {
+          "ErrorEquals": ["DynamoDB.ProvisionedThroughputExceededException", "DynamoDB.ThrottlingException"],
+          "IntervalSeconds": 1,
+          "MaxAttempts": 3,
+          "BackoffRate": 2
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "Assign": { "failure": "{% $states.errorOutput %}" },
+          "Next": "CancelFlight"
+        }
+      ],
+      "Next": "ReserveCar"
+    },
+
+    "ReserveCar": {
+      "Type": "Task",
+      "Comment": "Call to an outside API (a Lambda function pretends to be it)",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Arguments": {
+        "FunctionName": "${CarRentalFunctionArn}",
+        "Payload": {
+          "tripId": "{% $tripId %}",
+          "car": "{% $trip.car %}",
+          "simulateFailure": "{% $trip.simulateCarFailure = true %}"
+        }
+      },
+      "Output": "{% $states.result.Payload %}",
+      "Retry": [
+        {
+          "ErrorEquals": ["Lambda.ServiceException", "Lambda.AWSLambdaException", "Lambda.SdkClientException", "Lambda.TooManyRequestsException"],
+          "IntervalSeconds": 1,
+          "MaxAttempts": 3,
+          "BackoffRate": 2
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "Assign": { "failure": "{% $states.errorOutput %}" },
+          "Next": "CancelHotel"
+        }
+      ],
+      "Next": "TripConfirmed"
+    },
+
+    "TripConfirmed": {
+      "Type": "Succeed",
+      "Output": {
+        "tripId": "{% $tripId %}",
+        "status": "CONFIRMED"
+      }
+    },
+
+    "CancelHotel": {
+      "Type": "Task",
+      "Comment": "Compensation: it must succeed, so it retries a lot",
+      "Resource": "arn:aws:states:::dynamodb:updateItem",
+      "Arguments": {
+        "TableName": "${BookingsTable}",
+        "Key": {
+          "tripId": { "S": "{% $tripId %}" },
+          "service": { "S": "HOTEL" }
+        },
+        "UpdateExpression": "SET #s = :cancelled",
+        "ExpressionAttributeNames": { "#s": "status" },
+        "ExpressionAttributeValues": { ":cancelled": { "S": "CANCELLED" } }
+      },
+      "Retry": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "IntervalSeconds": 1,
+          "MaxAttempts": 6,
+          "BackoffRate": 2,
+          "JitterStrategy": "FULL"
+        }
+      ],
+      "Next": "CancelFlight"
+    },
+
+    "CancelFlight": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::dynamodb:updateItem",
+      "Arguments": {
+        "TableName": "${BookingsTable}",
+        "Key": {
+          "tripId": { "S": "{% $tripId %}" },
+          "service": { "S": "FLIGHT" }
+        },
+        "UpdateExpression": "SET #s = :cancelled",
+        "ExpressionAttributeNames": { "#s": "status" },
+        "ExpressionAttributeValues": { ":cancelled": { "S": "CANCELLED" } }
+      },
+      "Retry": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "IntervalSeconds": 1,
+          "MaxAttempts": 6,
+          "BackoffRate": 2,
+          "JitterStrategy": "FULL"
+        }
+      ],
+      "Next": "BookingFailed"
+    },
+
+    "BookingFailed": {
+      "Type": "Fail",
+      "Error": "BookingFailed",
+      "Cause": "{% 'Trip ' & $tripId & ' cancelled after: ' & $failure.Error & ' - ' & $failure.Cause %}"
+    }
+  }
+}

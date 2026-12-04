@@ -1,0 +1,36 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  Step Functions demo 3 - Call to an unreliable partner API:
+  retry, exponential backoff, jitter, timeout and fallback.
+
+Globals:
+  Function:
+    Runtime: python3.13
+    Architectures: [arm64]
+    MemorySize: 256
+
+Resources:
+  FlakyApiFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/flaky_api/
+      Handler: app.handler
+      # Longer than the state's TimeoutSeconds (10 s), to show States.Timeout
+      Timeout: 30
+
+  PartnerApiStateMachine:
+    Type: AWS::Serverless::StateMachine
+    Properties:
+      Name: !Sub ${AWS::StackName}-partner-api
+      Type: STANDARD
+      DefinitionUri: statemachine/partner_api.asl.json
+      DefinitionSubstitutions:
+        FlakyApiFunctionArn: !GetAtt FlakyApiFunction.Arn
+      Policies:
+        - LambdaInvokePolicy:
+            FunctionName: !Ref FlakyApiFunction
+
+Outputs:
+  StateMachineArn:
+    Value: !Ref PartnerApiStateMachine

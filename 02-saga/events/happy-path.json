@@ -1,0 +1,6 @@
+{
+  "tripId": "TRIP-100",
+  "flight": { "from": "SXB", "to": "LIS", "date": "2027-03-12" },
+  "hotel": { "name": "Hotel Alfama", "nights": 3 },
+  "car": { "category": "compact", "days": 3 }
+}

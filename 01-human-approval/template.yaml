@@ -1,0 +1,90 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  Step Functions demo 1 - Expense request with human approval
+  (.waitForTaskToken callback, SNS e-mail, API Gateway confirmation page).
+
+Parameters:
+  ApproverEmail:
+    Type: String
+    Description: The approver's e-mail address (confirm the SNS subscription before the demo)
+  AutoApproveThreshold:
+    Type: Number
+    Default: 100
+    Description: Amount (EUR) up to which a request is approved automatically
+
+Globals:
+  Function:
+    Runtime: python3.13
+    Architectures: [arm64]
+    Timeout: 10
+    MemorySize: 256
+
+Resources:
+  ApprovalTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      DisplayName: Expense approval
+      Subscription:
+        - Protocol: email
+          Endpoint: !Ref ApproverEmail
+
+  # Called by the state machine with the task token: sends the approval e-mail
+  RequestApprovalFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/request_approval/
+      Handler: app.handler
+      Environment:
+        Variables:
+          TOPIC_ARN: !Ref ApprovalTopic
+          APPROVAL_URL: !Sub https://${ServerlessRestApi}.execute-api.${AWS::Region}.amazonaws.com/Prod/approval
+      Policies:
+        - SNSPublishMessagePolicy:
+            TopicName: !GetAtt ApprovalTopic.TopicName
+
+  # GET = confirmation page, POST = SendTaskSuccess or SendTaskFailure
+  HandleApprovalFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/handle_approval/
+      Handler: app.handler
+      Events:
+        ShowConfirmation:
+          Type: Api
+          Properties:
+            Path: /approval
+            Method: get
+        SubmitDecision:
+          Type: Api
+          Properties:
+            Path: /approval
+            Method: post
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action:
+                - states:SendTaskSuccess
+                - states:SendTaskFailure
+              # '*': naming the state machine here would create a circular dependency
+              # (state machine -> Lambda -> API -> Lambda -> state machine).
+              Resource: '*'
+
+  ExpenseApprovalStateMachine:
+    Type: AWS::Serverless::StateMachine
+    Properties:
+      Name: !Sub ${AWS::StackName}-expense-approval
+      Type: STANDARD
+      DefinitionUri: statemachine/expense_approval.asl.json
+      DefinitionSubstitutions:
+        RequestApprovalFunctionArn: !GetAtt RequestApprovalFunction.Arn
+        AutoApproveThreshold: !Ref AutoApproveThreshold
+      Policies:
+        - LambdaInvokePolicy:
+            FunctionName: !Ref RequestApprovalFunction
+
+Outputs:
+  StateMachineArn:
+    Value: !Ref ExpenseApprovalStateMachine
+  ApprovalUrl:
+    Value: !Sub https://${ServerlessRestApi}.execute-api.${AWS::Region}.amazonaws.com/Prod/approval
